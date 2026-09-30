@@ -1,0 +1,4 @@
+set default-list := true
+
+apk:
+  deno run tauri android build --debug

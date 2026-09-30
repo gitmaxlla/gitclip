@@ -1,0 +1,4 @@
+include:
+  - ./interactions/docker-compose.yml
+  - ./parsing/docker-compose.yml
+  - ./recommendations/docker-compose.yml
