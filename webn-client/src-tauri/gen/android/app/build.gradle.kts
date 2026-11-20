@@ -15,10 +15,10 @@ val tauriProperties = Properties().apply {
 
 android {
     compileSdk = 36
-    namespace = "dev.gitmaxlla.gitclip_client"
+    namespace = "dev.gitmaxlla.gitclip"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "dev.gitmaxlla.gitclip_client"
+        applicationId = "dev.gitmaxlla.gitclip"
         minSdk = 24
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

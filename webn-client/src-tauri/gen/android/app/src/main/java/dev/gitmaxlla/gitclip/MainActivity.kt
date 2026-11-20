@@ -1,4 +1,4 @@
-package dev.gitmaxlla.gitclip_client
+package dev.gitmaxlla.gitclip
 
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
