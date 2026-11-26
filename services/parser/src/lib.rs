@@ -1,6 +1,9 @@
+mod boundary;
 mod lang;
+mod limits;
 
 use chrono::{DateTime, Utc};
+use limits::LimitManager;
 use octocrab::{Page, models};
 use redis::AsyncCommands;
 use redis::aio::MultiplexedConnection;
@@ -9,16 +12,6 @@ use std::error::Error;
 use std::time::Duration;
 
 const BOUNDARY_FB: u64 = 500_000_000;
-const REQUESTS_LIMIT: usize = 80;
-const REPOS_LIMIT: usize = 10;
-const FILES_LIMIT: usize = 10;
-const SNIPPETS_LIMIT: usize = 10;
-
-const PER_REPO_FILES_LIMIT: usize = 3;
-const PER_REPO_SNIPPETS_LIMIT: usize = 1;
-const PER_REPO_SNIPPETS_MIN: usize = 1;
-
-const FILE_SIZE_LIMIT: i64 = 1_000_000;
 
 // TODO: ID boundary discovery with exponential+binary search
 // function goes here
@@ -26,20 +19,11 @@ fn poke_boundary() -> u64 {
     BOUNDARY_FB
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_poke_boundary() {
-        assert_eq!(poke_boundary(), BOUNDARY_FB);
-    }
-}
-
 #[derive(Serialize, Debug)]
 pub struct Repo {
     full_name: String,
     owner_avatar_url: String,
+    description: String,
     stargazers_count: u32,
     last_parsed_at: DateTime<Utc>,
     topics: Vec<String>,
@@ -55,106 +39,9 @@ pub struct Snippet {
     url: String,
 }
 
-struct ParsingManager {
-    requests_made: usize,
-    repos_fetched: usize,
-    files_fetched: usize,
-    snippets_chunked: usize,
-
-    r_files_fetched: usize,
-    r_snippets_chunked: usize,
-    result: Vec<Repo>,
-}
-
-impl ParsingManager {
-    fn new() -> Self {
-        Self {
-            requests_made: 0,
-            repos_fetched: 0,
-            files_fetched: 0,
-            snippets_chunked: 0,
-
-            r_files_fetched: 0,
-            r_snippets_chunked: 0,
-            result: Vec::new(),
-        }
-    }
-
-    #[inline(always)]
-    fn inc_req(&mut self) -> bool {
-        if self.requests_made + 1 > REQUESTS_LIMIT {
-            println!("-> requests limit exceeded");
-            false
-        } else {
-            self.requests_made += 1;
-            true
-        }
-    }
-
-    #[inline(always)]
-    fn inc_repo(&mut self) -> bool {
-        if self.repos_fetched + 1 > REPOS_LIMIT {
-            println!("-> repo limit exceeded");
-            false
-        } else {
-            self.repos_fetched += 1;
-            true
-        }
-    }
-
-    #[inline(always)]
-    fn inc_file(&mut self) -> bool {
-        if self.files_fetched + 1 > FILES_LIMIT {
-            println!("-> files limit exceeded");
-            false
-        } else {
-            self.files_fetched += 1;
-            true
-        }
-    }
-
-    #[inline(always)]
-    fn inc_snippet(&mut self) -> bool {
-        if self.snippets_chunked + 1 > SNIPPETS_LIMIT {
-            println!("-> snippets limit exceeded");
-            false
-        } else {
-            self.snippets_chunked += 1;
-            true
-        }
-    }
-
-    #[inline(always)]
-    fn inc_r_file(&mut self) -> bool {
-        if self.r_files_fetched + 1 > PER_REPO_FILES_LIMIT {
-            println!("\t-> files per repo limit exceeded");
-            false
-        } else {
-            self.r_files_fetched += 1;
-            true
-        }
-    }
-
-    #[inline(always)]
-    fn inc_r_snippet(&mut self) -> bool {
-        if self.r_snippets_chunked + 1 > PER_REPO_SNIPPETS_LIMIT {
-            println!("\t-> snippets per repo limit exceeded");
-            false
-        } else {
-            self.r_snippets_chunked += 1;
-            true
-        }
-    }
-
-    #[inline(always)]
-    fn r_next(&mut self) {
-        self.r_files_fetched = 0;
-        self.r_snippets_chunked = 0;
-    }
-}
-
 pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
-    let mut state = ParsingManager::new();
+    let mut limits = LimitManager::new();
+    let mut result: Vec<Repo> = Vec::new();
 
     let ext_to_lang = lang::build_ext_to_lang();
     let rnd_since: u64 = rand::random_range(0..=poke_boundary());
@@ -163,7 +50,7 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
     let fetcher = {
         let mut builder = octocrab::Octocrab::builder()
             .set_connect_timeout(Some(Duration::from_secs(5)))
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .add_retry_config(octocrab::service::middleware::retry::RetryConfig::Simple(3));
         if let Ok(token) = std::env::var("GITHUB_API_TOKEN") {
             builder = builder.personal_token(token);
@@ -172,20 +59,19 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
         builder.build()?
     };
 
-    println!("Using `since` seed <{}>", rnd_since);
-
-    if !state.inc_req() {
-        return Ok(state.result);
+    if !limits.inc_req() {
+        return Ok(result);
     }
 
+    println!("Using `since` seed <{}>", rnd_since);
     let repos: Page<models::Repository> = fetcher
         .get("/repositories", Some(&rnd_picker_params))
         .await?;
     println!("Got metadata for {} repositories", repos.items.len());
 
     for repo in repos.items {
-        if !state.inc_repo() {
-            return Ok(state.result);
+        if !limits.inc_repo() {
+            return Ok(result);
         }
 
         let Some(r_full_name) = repo.full_name else {
@@ -198,8 +84,8 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
             continue;
         };
 
-        if !state.inc_req() || !state.inc_req() {
-            return Ok(state.result);
+        if !limits.inc_req() || !limits.inc_req() {
+            return Ok(result);
         }
         println!(
             "\nBrowsing repository <{}> @{} for source files...",
@@ -228,7 +114,7 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
                 continue;
             };
 
-            if item.size <= FILE_SIZE_LIMIT {
+            if item.size <= limits.file_size() {
                 print!("\tFound file <{}> in {}", item.name, lang.display_name);
             } else {
                 continue;
@@ -242,10 +128,10 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
                 continue;
             };
 
-            if !state.inc_req() || !state.inc_file() {
-                return Ok(state.result);
+            if !limits.inc_req() || !limits.inc_file() {
+                return Ok(result);
             }
-            if !state.inc_r_file() {
+            if !limits.inc_r_file() {
                 break;
             }
             println!(", downloading...");
@@ -274,7 +160,7 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
             println!(" Found {} chunks...", chunks.len());
 
             for chunk in chunks {
-                if !state.inc_r_snippet() {
+                if !limits.inc_r_snippet() {
                     break;
                 }
 
@@ -288,13 +174,18 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
             }
         }
 
-        if state.r_snippets_chunked >= PER_REPO_SNIPPETS_MIN {
+        if limits.queue_threshold_reached() {
             // the /repositores does not give most repo metadata back,
             // so we have to do +1 request
-            if !state.inc_req() {
-                return Ok(state.result);
+            if !limits.inc_req() {
+                return Ok(result);
             }
             let repo = fetcher.repos(r_owner, r_name).get().await?;
+
+            let Some(r_description) = repo.description else {
+                println!("Repository description count didn't parse, skipping...");
+                continue;
+            };
 
             let Some(r_stargazers_count) = repo.stargazers_count else {
                 println!("Repository stargazers count didn't parse, skipping...");
@@ -316,32 +207,32 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
             };
 
             let mut snippets_to_add = 0;
-            while state.r_snippets_chunked > 0 && state.inc_snippet() {
-                state.r_snippets_chunked -= 1;
+            while limits.dec_r_snippet() {
                 snippets_to_add += 1;
             }
 
             println!("<- adding {} snippets", snippets_to_add);
-            state.result.push(Repo {
+            result.push(Repo {
                 topics: r_topics,
                 full_name: r_full_name,
-                owner_avatar_url: r_owner_avatar_url.clone(),
+                description: r_description,
+                owner_avatar_url: r_owner_avatar_url,
                 stargazers_count: r_stargazers_count,
                 last_parsed_at: Utc::now(),
                 snippets: snippets[..snippets_to_add].to_vec(),
             });
 
-            if state.r_snippets_chunked != 0 {
-                return Ok(state.result);
+            if !limits.consume_r_snippet() {
+                return Ok(result);
             }
-        } else if state.r_snippets_chunked != 0 {
+        } else if limits.dec_r_snippet() {
             println!("\t-> not enough snippets");
         }
 
-        state.r_next();
+        limits.r_next();
     }
 
-    Ok(state.result)
+    Ok(result)
 }
 
 pub async fn queue_data(

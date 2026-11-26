@@ -1,0 +1,8 @@
+include:
+  - path:
+      - ./feed/docker-compose.yml
+      - ./feed/docker-compose.override.yml
+  - ./interactions/docker-compose.yml
+  - path:
+      - ./parser/docker-compose.yml
+      - ./parser/docker-compose.override.yml

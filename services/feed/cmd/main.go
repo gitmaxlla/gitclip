@@ -87,16 +87,16 @@ func handler(db *gorm.DB) http.HandlerFunc {
 
 func main() {
 	db, err := gorm.Open(postgres.Open(
-		"postgres://user:password@10.0.0.1:5432/feed"), &gorm.Config{})
+		"postgres://user:password@postgres:5432/feed"), &gorm.Config{})
 	if err != nil {
-		panic("failed to connect to database")
+		panic(fmt.Errorf("failed to connect to database: %w", err))
 	}
 
 	// db.Migrator().DropTable(&Repo{})
 	db.AutoMigrate(&Repo{})
 
 	brokerClient := redis.NewClient(&redis.Options{
-		Addr: "10.0.0.1:6379",
+		Addr: "valkey:6379",
 	})
 
 	go func() {
@@ -119,7 +119,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", handler(db))
-	err = http.ListenAndServe(":8888", corsMiddleware(mux))
+	err = http.ListenAndServe(":61733", corsMiddleware(mux))
 	if err != nil {
 		println(err.Error())
 	}

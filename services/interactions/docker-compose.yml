@@ -1,0 +1,24 @@
+services:
+  feed:
+    build:
+      context: .
+    expose:
+      - "61746"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.interactions.rule=PathPrefix(`/interactions`)"
+      - "traefik.http.routers.interactions.entrypoints=web"
+
+      - "traefik.http.routers.interactions.middlewares=interactions-strip"
+      - "traefik.http.middlewares.interactions-strip.stripprefix.prefixes=/interactions"
+
+      - "traefik.http.routers.interactions.middlewares=feed-ratelimit"
+      - "traefik.http.middlewares.interactions-ratelimit.ratelimit.average=10"
+      - "traefik.http.middlewares.interactions-ratelimit.ratelimit.burst=5"

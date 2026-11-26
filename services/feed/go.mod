@@ -1,4 +1,4 @@
-module feed-service
+module github.com/gitmaxlla/gitclip/services/feed
 
 go 1.27.1
 

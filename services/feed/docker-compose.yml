@@ -1,15 +1,24 @@
 services:
-  postgres:
-    image: postgres:18-alpine
-    environment:
-      - POSTGRES_USER=${DB_USER}
-      - POSTGRES_PASSWORD=${DB_PASSWORD}
-      - POSTGRES_DB=${DB_NAME}
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgres/data
+  feed:
+    build:
+      context: .
+    expose:
+      - "61733"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.feed.rule=PathPrefix(`/feed`)"
+      - "traefik.http.routers.feed.entrypoints=web"
 
-volumes:
-  postgres_data:
-    driver: local
+      - "traefik.http.routers.feed.middlewares=feed-strip"
+      - "traefik.http.middlewares.feed-strip.stripprefix.prefixes=/feed"
+
+      - "traefik.http.routers.feed.middlewares=feed-ratelimit"
+      - "traefik.http.middlewares.feed-ratelimit.ratelimit.average=5"
+      - "traefik.http.middlewares.feed-ratelimit.ratelimit.burst=3"

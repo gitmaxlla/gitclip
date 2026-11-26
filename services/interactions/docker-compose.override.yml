@@ -1,0 +1,10 @@
+services:
+  feed:
+    build:
+      target: dev
+    volumes:
+      - .:/app
+      - go-mod-cache:/go/pkg/mod
+
+volumes:
+  go-mod-cache:

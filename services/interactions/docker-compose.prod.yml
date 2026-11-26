@@ -1,0 +1,6 @@
+services:
+  feed:
+    build:
+      target: prod
+    read_only: true
+    restart: unless-stopped

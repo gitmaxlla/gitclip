@@ -1,0 +1,13 @@
+services:
+  parser:
+    build:
+      context: .
+    environment:
+      - GITHUB_API_TOKEN=${GITHUB_API_TOKEN}
+    labels:
+      - "traefik.enable=false"
+    depends_on:
+      nats:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy

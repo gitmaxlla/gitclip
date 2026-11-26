@@ -1,0 +1,12 @@
+services:
+  parser:
+    build:
+      target: dev
+    volumes:
+      - .:/app
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-target:/app/target
+
+volumes:
+  cargo-registry:
+  cargo-target:

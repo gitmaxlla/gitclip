@@ -1,9 +1,68 @@
-include:
-  - ./feed/docker-compose.yml
-
 services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      - POSTGRES_USER=${DB_USER}
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - POSTGRES_DB=${DB_NAME}
+    expose:
+      - "5432"
+    volumes:
+      - postgres_data:/var/lib/postgres/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+    restart: unless-stopped
+
   valkey:
     image: valkey/valkey:9.1-alpine
-    ports:
-      - "6379:6379"
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
     restart: unless-stopped
+
+  nats:
+    image: nats:2.15-alpine
+    expose:
+      - "4222"
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - nats_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:8222/healthz?js-enabled-only=true | grep -q ok",
+        ]
+    restart: unless-stopped
+
+  traefik:
+    image: traefik:v3.7
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "80:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+
+  # openobserve:
+  #   image: openobserve/openobserve:v1.0.4
+  #   restart: unless-stopped
+  #   environment:
+  #     - ZO_ROOT_USER_EMAIL=${ZO_ROOT_USER_EMAIL}
+  #     - ZO_ROOT_USER_PASSWORD=${ZO_ROOT_USER_PASSWORD}
+  #   env_file:
+  #     - .env
+  #   ports:
+  #     - "5080:5080"
+  #   volumes:
+  #     - openobserve_data:/data
+
+volumes:
+  openobserve_data:
+  nats_data:
+  postgres_data:
