@@ -1,21 +1,72 @@
-from random import weibullvariate
-
-from model import RaterModel
 from data import Dataset, EmbeddedSourceFile
+from model import LinearRaterModel, RaterModel, MinimalisticRaterModel
 from rich.text import Text
-from textual import on
 from textual.app import App, ComposeResult
-from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import Button, Footer, Header, Static
+from textual.containers import VerticalScroll
+from textual.widgets import Footer, Header, Static
+from pathlib import Path
+
+import ast
 
 
-def save_weights(rater: RaterModel):
+def load_model(rater: RaterModel):
+    prod_ws = Path("weights.prod").read_text(encoding="utf-8").split("\n")
+
+    for weights in prod_ws:
+        if ">" not in weights:
+            continue
+
+        parts = weights.split(">")
+        model = parts[0]
+
+        if model == type(rater).__name__:
+            w = [float(x) for x in ast.literal_eval(parts[1])]
+            b = [float(x) for x in ast.literal_eval(parts[2])]
+
+            rater.set_weights(w)
+            rater.set_biases(b)
+
+
+def get_save_line(rater: RaterModel):
+    return (
+        type(rater).__name__
+        + ">"
+        + str(rater.get_weights())
+        + ">"
+        + str(rater.get_biases())
+        + "\n"
+    )
+
+
+def save_model(rater: RaterModel):
+    if not rater.trainable():
+        return
+
     with open("weights.history", "a") as f:
-        f.write(str(rater.get_weights()) + "\n")
+        f.write(get_save_line(rater))
 
-    with open("weights.prod", "w") as f:
-        f.write(str(rater.get_weights()))
+    script_dir = Path(__file__).resolve().parent
+    wp_path = script_dir / "weights.prod"
+
+    prod_ws = wp_path.read_text(encoding="utf-8").split("\n")
+    export = []
+
+    found = False
+    for weights in prod_ws:
+        if ">" not in weights:
+            continue
+
+        model = weights.split(">")[0]
+        if model == type(rater).__name__:
+            found = True
+            export.append(get_save_line(rater))
+        else:
+            export.append(weights)
+
+    if not found:
+        export.append(get_save_line(rater))
+
+    wp_path.write_text("\n".join(export), encoding="utf-8")
 
 
 class LineRater(App):
@@ -54,32 +105,40 @@ class LineRater(App):
         ("u", "uninteresting", "(-1)"),
         ("n", "neutral", "( 0)"),
         ("i", "interesting", "( 1)"),
-        ("m", "mode", "mode"),
-        ("e", "save", "export"),
+        ("t", "mode", "mode"),
+        ("m", "model", "model"),
+        ("w", "window", "window"),
+        ("s", "save", "export"),
+        ("o", "load", "load"),
         ("q", "exit", "exit"),
     ]
 
-    def __init__(self, train: Dataset, test: Dataset):
+    def __init__(self, train: Dataset, test: Dataset, models: list[RaterModel]):
         super().__init__()
         self.train = train
         self.test = test
+
+        self.window_idx = 0
+        self.windows = [1, 2, 3, 5, 7, 10]
 
         self.dts = self.train
         self.mode = "train"
 
         self.file_idx = 0
         self.line_idx = 0
-        self.loss = None
 
         self.scores = []
         self.max_start = -1
 
-        self.rater = RaterModel()
+        self.raters = models
+        self.rater_idx = 0
+        self.rater = self.raters[self.rater_idx]
 
         self._update_header()
 
     def _update_header(self):
         self.title = f"{self._curr_file().filename} ({self.mode})"
+        self.sub_title = type(self.rater).__name__
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -90,7 +149,7 @@ class LineRater(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self._refresh()
+        self._refresh(True)
 
     def _curr_file(self) -> EmbeddedSourceFile:
         return self.dts.dataset[self.file_idx]
@@ -98,7 +157,7 @@ class LineRater(App):
     def _curr_line(self) -> str:
         return self.dts.dataset[self.file_idx].lines[self.line_idx]
 
-    def _curr_line_feat(self) -> list[float]:
+    def _curr_line_feat(self) -> dict[str, float]:
         return self.dts.dataset[self.file_idx].features[self.line_idx]
 
     def _importance_style(self, score: float, is_current: bool) -> str:
@@ -118,9 +177,37 @@ class LineRater(App):
 
         return f"white on #{r:02x}{g:02x}00".strip()
 
+    def action_window(self):
+        self.window_idx = (self.window_idx + 1) % len(self.windows)
+        self.notify(f"Set window size to {self.windows[self.window_idx]}")
+        self._refresh(True)
+
     def action_save(self):
-        save_weights(self.rater)
-        self.notify("Weights exported successfully")
+        if not self.rater.trainable():
+            self.notify("Model is not trainable, nothing to export")
+            return
+
+        save_model(self.rater)
+        self.notify("Checkpoint set successfully")
+
+    def action_load(self):
+        if not self.rater.trainable():
+            self.notify("Model is not trainable, nothing to load")
+            return
+
+        load_model(self.rater)
+        self._refresh(True)
+        self.notify("Checkpoint loaded successfully")
+
+    def action_model(self):
+        self.rater_idx = (self.rater_idx + 1) % len(self.raters)
+        self.rater = self.raters[self.rater_idx]
+        self.scores = []
+        self.max_start = -1
+        self._refresh(True)
+        self._update_header()
+
+        self.notify(f"Model {type(self.rater).__name__} selected")
 
     def action_mode(self):
         if self.mode == "test":
@@ -142,23 +229,43 @@ class LineRater(App):
             self._refresh(True)
             self._update_header()
 
+        self.notify(f"Switched to {self.mode} mode")
+
     def action_neutral(self):
+        if not self.rater.trainable():
+            self.notify("This model is not trainable")
+            return
+
         if self.mode == "train":
-            self.loss = self.rater.train_step(self._curr_line_feat(), 0)
+            self.rater.train_step(self._curr_line_feat(), 0)
             self.action_down()
             self._refresh(True)
+        else:
+            self.notify("Cannot train in test mode")
 
     def action_uninteresting(self):
+        if not self.rater.trainable():
+            self.notify("This model is not trainable")
+            return
+
         if self.mode == "train":
-            self.loss = self.rater.train_step(self._curr_line_feat(), -1)
+            self.rater.train_step(self._curr_line_feat(), -1)
             self.action_down()
             self._refresh(True)
+        else:
+            self.notify("Cannot train in test mode")
 
     def action_interesting(self):
+        if not self.rater.trainable():
+            self.notify("This model is not trainable")
+            return
+
         if self.mode == "train":
-            self.loss = self.rater.train_step(self._curr_line_feat(), 1)
+            self.rater.train_step(self._curr_line_feat(), 1)
             self.action_down()
             self._refresh(True)
+        else:
+            self.notify("Cannot train in test mode")
 
     def action_up(self):
         if self.line_idx != 0:
@@ -174,7 +281,7 @@ class LineRater(App):
         self.line_idx = 0
         self.file_idx = (self.file_idx + 1) % len(self.dts.dataset)
         self._update_header()
-        self._refresh()
+        self._refresh(True)
 
     def action_exit(self):
         self.exit()
@@ -186,33 +293,30 @@ class LineRater(App):
         else:
             self.file_idx = (self.file_idx - 1) % len(self.dts.dataset)
         self._update_header()
-        self._refresh()
+        self._refresh(True)
 
     def _refresh(self, inference=False) -> None:
         ctx = self._curr_file()
         out = Text()
         out.append(
-            f"\n  L: {self.rater.loss}\n  {', '.join([f'{w:.2f}' for w in self.rater.get_weights()])}\n\n"
+            f"\n  L: {self.rater.get_loss()}\n  {', '.join([f'{w:.2f}' for w in self.rater.get_weights()])}\n\n"
         )
+
+        window_size = self.windows[self.window_idx]
 
         if inference:
             self.scores = []
             for i in range(len(ctx.lines)):
                 self.scores.append(self.rater.predict_score(ctx.features[i]))
+            if len(self.scores) < window_size + 1:
+                return
 
+            wind_sum = sum(self.scores[:window_size])
+            max_sum = wind_sum
             self.max_start = 0
-            max_sum = float("-inf")
-            for i in range(len(ctx.lines) - 5):
-                wind_sum = sum(self.scores[i : i + 5])
-                penalty = 1 + sum(
-                    [
-                        1 if score < 0 else 0
-                        for score in self.scores[i : i + 5]
-                        if score < 0
-                    ]
-                )
-                if wind_sum > 0:
-                    wind_sum /= penalty
+
+            for i in range(1, len(ctx.lines) - window_size):
+                wind_sum += self.scores[i + window_size - 1] - self.scores[i - 1]
                 if wind_sum > max_sum:
                     self.max_start = i
                     max_sum = wind_sum
@@ -228,7 +332,7 @@ class LineRater(App):
             if self.scores and self.max_start != -1:
                 score = self.scores[i]
                 style = self._importance_style(score, selected)
-                if i >= self.max_start and i < self.max_start + 5:
+                if i >= self.max_start and i < self.max_start + window_size:
                     prefix = "| "
 
             if i == self.line_idx:
@@ -244,6 +348,4 @@ if __name__ == "__main__":
     test = Dataset("./dataset/test")
     input("press enter to continue...")
 
-    LineRater(train, test).run()
-
-    print("exited successfully")
+    LineRater(train, test, models=[LinearRaterModel(), MinimalisticRaterModel()]).run()

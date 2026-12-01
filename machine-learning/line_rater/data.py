@@ -9,13 +9,13 @@ from ngram import NGram
 class EmbeddedSourceFile:
     filename: str
     lines: list[str]
-    features: list[list[float]]
+    features: list[dict[str, float]]
 
 
 class Dataset:
     def __init__(self, dir="./dataset/"):
         print(f"dataset {dir.split('/')[-1]}")
-        self.dataset = []
+        self.dataset: list[EmbeddedSourceFile] = []
 
         ignore = []
         for p in sorted(Path(dir).iterdir()):
@@ -33,6 +33,9 @@ class Dataset:
             self.dataset.append(EmbeddedSourceFile(p.name, lines, feat))
 
         print("<-- dataset ready\n")
+
+    def get_n_feat(self) -> int:
+        return len(self.dataset[0].features[0])
 
     def _extract_features(self, lines: list[str]):
         x = []
@@ -76,11 +79,28 @@ class Dataset:
             nonspace_top_char_outer_ratio: float = 0.0
             top_char_matches: int = 0
 
+            whitespace_ratio = 0.0
+            leading_whitespace_ratio = 0.0
+            first_nonwhitespace_repeats_capped = 0.0
+
             non_alphanum_chars_ratio: float = 0.0
             if len(curr):
+                whitespace_ratio = max(0, len(curr.split()) - 1) / len(curr)
+                leading_whitespace_ratio = 1 - (len(curr.lstrip()) / len(curr))
+
                 non_alphanum_chars_ratio = sum(
                     1 for ch in curr if not ch.isalnum()
                 ) / len(curr)
+
+                curr_lstrip = curr.lstrip()
+                first_nonwhitespace = curr_lstrip[0]
+                f_nws_repeats = 0
+
+                for char in curr_lstrip[1:]:
+                    if char == first_nonwhitespace:
+                        f_nws_repeats += 1
+
+                first_nonwhitespace_repeats_capped = min(f_nws_repeats, 7) / 7
 
             average_fuzz_similarity_n2: float = 0.0
             neighbor_fuzz_similarity_n3: float = 0.0
@@ -124,17 +144,20 @@ class Dataset:
                 len_capped_norm_uniqueness = len_capped_norm / len_slack_l
 
             x.append(
-                [
-                    nonspace_top_char_inter_ratio,
-                    nonspace_top_char_outer_ratio,
-                    non_alphanum_chars_ratio,
-                    unique_non_alphanum_chars_capped_norm,
-                    average_fuzz_similarity_n2,
-                    average_fuzz_similarity_n5,
-                    len_capped_norm,
-                    len_capped_norm_uniqueness,
-                    neighbor_fuzz_similarity_n3,
-                ]
+                {
+                    "nonspace_top_char_inter_ratio": nonspace_top_char_inter_ratio,
+                    "nonspace_top_char_outer_ratio": nonspace_top_char_outer_ratio,
+                    "non_alphanum_chars_ratio": non_alphanum_chars_ratio,
+                    "unique_non_alphanum_chars_capped_norm": unique_non_alphanum_chars_capped_norm,
+                    "average_fuzz_similarity_n2": average_fuzz_similarity_n2,
+                    "average_fuzz_similarity_n5": average_fuzz_similarity_n5,
+                    "len_capped_norm": len_capped_norm,
+                    "len_capped_norm_uniqueness": len_capped_norm_uniqueness,
+                    "neighbor_fuzz_similarity_n3": neighbor_fuzz_similarity_n3,
+                    "whitespace_ratio": whitespace_ratio,
+                    "leading_whitespace_ratio": leading_whitespace_ratio,
+                    "first_nonwhitespace_repeats_capped": first_nonwhitespace_repeats_capped,
+                }
             )
 
         return x
