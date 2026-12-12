@@ -308,14 +308,14 @@ class LineRater(App):
             self.scores = []
             for i in range(len(ctx.lines)):
                 self.scores.append(self.rater.predict_score(ctx.features[i]))
-            if len(self.scores) < window_size + 1:
+            if len(self.scores) < window_size + 2:
                 return
 
             wind_sum = sum(self.scores[:window_size])
             max_sum = wind_sum
             self.max_start = 0
 
-            for i in range(1, len(ctx.lines) - window_size):
+            for i in range(1, len(ctx.lines) - window_size + 1):
                 wind_sum += self.scores[i + window_size - 1] - self.scores[i - 1]
                 if wind_sum > max_sum:
                     self.max_start = i

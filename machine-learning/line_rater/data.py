@@ -59,10 +59,26 @@ class Dataset:
             avg_line_len_capped += min(150.0, len(line))
         avg_line_len_capped /= len(lines)
 
+        ngram_fuzz_cache = {"n2": {}, "n3": {}, "n5": {}}
+
+        def get_ngram_fuzz(degree: int, a: str, b: str):
+            n = f"n{degree}"
+            if not n in ngram_fuzz_cache:
+                raise ValueError("unused ngram degree leaked in")
+
+            key = frozenset({a, b})
+
+            if key not in ngram_fuzz_cache[n]:
+                # NGram pads with $ by default which might confuse
+                # the model on some inputs, worth considering
+                ngram_fuzz_cache[n][key] = NGram.compare(a, b, N=degree)
+            return ngram_fuzz_cache[n][key]
+
         for curr_idx in range(len(lines)):
             curr = lines[curr_idx]
 
-            len_capped_norm: float = min(150.0, len(curr)) / 150.0
+            len_capped: float = min(150.0, len(curr))
+            len_capped_norm: float = len_capped / 150.0
 
             unique_non_alphanum_chars_capped_norm = (
                 min(
@@ -93,14 +109,16 @@ class Dataset:
                 ) / len(curr)
 
                 curr_lstrip = curr.lstrip()
-                first_nonwhitespace = curr_lstrip[0]
-                f_nws_repeats = 0
 
-                for char in curr_lstrip[1:]:
-                    if char == first_nonwhitespace:
-                        f_nws_repeats += 1
+                if curr_lstrip:
+                    first_nonwhitespace = curr_lstrip[0]
+                    f_nws_repeats = 0
 
-                first_nonwhitespace_repeats_capped = min(f_nws_repeats, 7) / 7
+                    for char in curr_lstrip[1:]:
+                        if char == first_nonwhitespace:
+                            f_nws_repeats += 1
+
+                    first_nonwhitespace_repeats_capped = min(f_nws_repeats, 7) / 7
 
             average_fuzz_similarity_n2: float = 0.0
             neighbor_fuzz_similarity_n3: float = 0.0
@@ -115,18 +133,18 @@ class Dataset:
                 ):
                     top_char_matches += 1
 
-                similarity_n2 = NGram.compare(curr, line, N=2)
+                similarity_n2 = get_ngram_fuzz(2, curr, line)
                 average_fuzz_similarity_n2 += similarity_n2
 
-                similarity_n5 = NGram.compare(curr, line, N=5)
+                similarity_n5 = get_ngram_fuzz(5, curr, line)
                 average_fuzz_similarity_n5 += similarity_n5
 
             similarity_n3_prev = 0
             if curr_idx != 0:
-                similarity_n3_prev = NGram.compare(curr, lines[curr_idx - 1], N=3)
+                similarity_n3_prev = get_ngram_fuzz(3, curr, lines[curr_idx - 1])
             similarity_n3_next = 0
             if curr_idx != len(lines) - 1:
-                similarity_n3_next = NGram.compare(curr, lines[curr_idx + 1], N=3)
+                similarity_n3_next = get_ngram_fuzz(3, curr, lines[curr_idx + 1])
 
             neighbor_fuzz_similarity_n3 = (similarity_n3_prev + similarity_n3_next) / 2
 
@@ -134,14 +152,14 @@ class Dataset:
             average_fuzz_similarity_n5 /= len(lines)
             nonspace_top_char_outer_ratio = top_char_matches / len(lines)
 
-            len_slack_l = avg_line_len_capped
-            len_slack_r = 150.0 - avg_line_len_capped
+            len_slack_l = max(0.01, avg_line_len_capped)
+            len_slack_r = max(0.01, 150.0 - avg_line_len_capped)
 
             len_capped_norm_uniqueness = 0.0
-            if len_capped_norm > avg_line_len_capped:
-                len_capped_norm_uniqueness = len_capped_norm / len_slack_r
+            if len_capped > avg_line_len_capped:
+                len_capped_norm_uniqueness = len_capped / len_slack_r
             else:
-                len_capped_norm_uniqueness = len_capped_norm / len_slack_l
+                len_capped_norm_uniqueness = len_capped / len_slack_l
 
             x.append(
                 {
