@@ -1,23 +1,37 @@
+pub mod cfg;
+pub mod state;
+
 mod boundary;
 mod lang;
 mod limits;
+mod rating;
 
+use async_nats::jetstream::Context;
 use chrono::{DateTime, Utc};
 use limits::LimitManager;
-use octocrab::{Page, models};
-use redis::AsyncCommands;
-use redis::aio::MultiplexedConnection;
+use octocrab::{OctoBody, Page, models};
+use rand::seq::SliceRandom;
 use serde::Serialize;
-use std::error::Error;
-use std::time::Duration;
+use std::{error::Error, sync::Mutex};
+use uuid::Uuid;
 
-const BOUNDARY_FB: u64 = 500_000_000;
+use rating::LinearModel;
 
-// TODO: ID boundary discovery with exponential+binary search
-// function goes here
-fn poke_boundary() -> u64 {
-    BOUNDARY_FB
-}
+const RATER: LinearModel = LinearModel {
+    bias: -0.5415970683097839,
+    coefs: [
+        -0.23956751823425293,
+        0.2620864510536194,
+        -0.05160822719335556,
+        0.6476288437843323,
+        -0.19438616931438446,
+        0.24685154855251312,
+        0.8402032256126404,
+        0.2587374448776245,
+        0.08040554076433182,
+        0.363343745470047,
+    ],
+};
 
 #[derive(Serialize, Debug)]
 pub struct Repo {
@@ -32,6 +46,7 @@ pub struct Repo {
 
 #[derive(Debug, Serialize, Clone)]
 pub struct Snippet {
+    id: Uuid,
     lang_display_name: String,
     lang_client_name: String,
     content: String,
@@ -39,33 +54,30 @@ pub struct Snippet {
     url: String,
 }
 
-pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
+fn digest_snippet(repo_full_name: &str, file_path: &str, content: &str) -> Uuid {
+    let mut hasher = blake3::Hasher::new();
+
+    hasher.update(repo_full_name.as_bytes());
+    hasher.update(file_path.as_bytes());
+    hasher.update(content.as_bytes());
+
+    let hash = hasher.finalize();
+    let bytes: [u8; 16] = hash.as_bytes()[..16].try_into().unwrap();
+    Uuid::from_bytes(bytes)
+}
+
+async fn parse_repos(
+    octocrab: octocrab::Octocrab,
+) -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
     let mut limits = LimitManager::new();
     let mut result: Vec<Repo> = Vec::new();
 
     let ext_to_lang = lang::build_ext_to_lang();
-    let rnd_since: u64 = rand::random_range(0..=poke_boundary());
-    let rnd_picker_params = [("since", rnd_since.to_string())];
+    let since: u64 = rand::random_range(0..=boundary::poke());
 
-    let fetcher = {
-        let mut builder = octocrab::Octocrab::builder()
-            .set_connect_timeout(Some(Duration::from_secs(5)))
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .add_retry_config(octocrab::service::middleware::retry::RetryConfig::Simple(3));
-        if let Ok(token) = std::env::var("GITHUB_API_TOKEN") {
-            builder = builder.personal_token(token);
-        }
-
-        builder.build()?
-    };
-
-    if !limits.inc_req() {
-        return Ok(result);
-    }
-
-    println!("Using `since` seed <{}>", rnd_since);
-    let repos: Page<models::Repository> = fetcher
-        .get("/repositories", Some(&rnd_picker_params))
+    println!("Using `since` seed <{}>", since);
+    let repos: Page<models::Repository> = octocrab
+        .get("/repositories", Some(&[("since", since.to_string())]))
         .await?;
     println!("Got metadata for {} repositories", repos.items.len());
 
@@ -79,10 +91,7 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
             continue;
         };
 
-        let Some((r_owner, r_name)) = r_full_name.split_once("/") else {
-            println!("Repository address didn't parse, skipping...");
-            continue;
-        };
+        let (r_owner, r_name) = r_full_name.split_once("/").unwrap();
 
         if !limits.inc_req() || !limits.inc_req() {
             return Ok(result);
@@ -91,7 +100,7 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
             "\nBrowsing repository <{}> @{} for source files...",
             r_name, r_owner
         );
-        let repo_ls = match fetcher.repos(r_owner, r_name).get_content().send().await {
+        let repo_ls = match octocrab.repos(r_owner, r_name).get_content().send().await {
             Ok(content) => content,
             Err(e) => {
                 println!("\tSkipping... {}", e);
@@ -101,11 +110,16 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
 
         let mut snippets: Vec<Snippet> = Vec::new();
 
-        for item in repo_ls.items {
-            if item.r#type != "file" {
-                continue;
-            }
+        let mut files: Vec<octocrab::models::repos::Content> = repo_ls
+            .items
+            .iter()
+            .filter(|item| item.r#type != "file")
+            .cloned()
+            .collect();
 
+        files.shuffle(&mut rand::rng());
+
+        for item in files {
             let Some(dot_idx) = item.name.rfind(".") else {
                 continue;
             };
@@ -114,7 +128,7 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
                 continue;
             };
 
-            if item.size <= limits.file_size() {
+            if limits.file_size_fits(item.size) {
                 print!("\tFound file <{}> in {}", item.name, lang.display_name);
             } else {
                 continue;
@@ -135,43 +149,28 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
                 break;
             }
             println!(", downloading...");
-            let file_bytes: Vec<u8> = fetcher
+            let file_bytes: Vec<u8> = octocrab
                 .download(file_download_url, "application/vnd.github.v3.raw")
                 .await?;
 
             let file_str = String::from_utf8(file_bytes)?;
 
-            print!("\t\tChunking...");
+            print!("\t\tRating and extracting top chunk...");
 
-            let lines: Vec<&str> = file_str.lines().collect();
+            let chunk = rating::guess_chunk(&file_str, &RATER, SNIPPET_LEN_LINES);
 
-            let chunks: Vec<String> = if lines.len() < 30 {
-                Vec::new()
-            } else {
-                (0..lines.len())
-                    .step_by(28)
-                    .map(|start| {
-                        let end = (start + 30).min(lines.len());
-                        lines[start..end].join("\n")
-                    })
-                    .collect()
-            };
-
-            println!(" Found {} chunks...", chunks.len());
-
-            for chunk in chunks {
-                if !limits.inc_r_snippet() {
-                    break;
-                }
-
-                snippets.push(Snippet {
-                    lang_display_name: lang.display_name.clone(),
-                    lang_client_name: lang.client_name.clone(),
-                    content: chunk,
-                    path: item.path.clone(),
-                    url: file_url.clone(),
-                });
+            if !limits.inc_r_snippet() {
+                break;
             }
+
+            snippets.push(Snippet {
+                id: Uuid::nil(),
+                lang_display_name: lang.display_name.clone(),
+                lang_client_name: lang.client_name.clone(),
+                content: chunk.clone(),
+                path: item.path.clone(),
+                url: file_url.clone(),
+            });
         }
 
         if limits.queue_threshold_reached() {
@@ -180,12 +179,12 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
             if !limits.inc_req() {
                 return Ok(result);
             }
-            let repo = fetcher.repos(r_owner, r_name).get().await?;
+            let repo = octocrab.repos(r_owner, r_name).get().await?;
 
-            let Some(r_description) = repo.description else {
-                println!("Repository description count didn't parse, skipping...");
-                continue;
-            };
+            let r_description = repo.description.unwrap_or_else(|| {
+                println!("Repository description didn't parse, ignoring...");
+                "".to_string()
+            });
 
             let Some(r_stargazers_count) = repo.stargazers_count else {
                 println!("Repository stargazers count didn't parse, skipping...");
@@ -211,6 +210,14 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
                 snippets_to_add += 1;
             }
 
+            if !limits.inc_file() {
+                return Ok(result);
+            }
+
+            for snippet in &mut snippets {
+                snippet.id = digest_snippet(&r_full_name, &snippet.path, &snippet.content)
+            }
+
             println!("<- adding {} snippets", snippets_to_add);
             result.push(Repo {
                 topics: r_topics,
@@ -221,10 +228,6 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
                 last_parsed_at: Utc::now(),
                 snippets: snippets[..snippets_to_add].to_vec(),
             });
-
-            if !limits.consume_r_snippet() {
-                return Ok(result);
-            }
         } else if limits.dec_r_snippet() {
             println!("\t-> not enough snippets");
         }
@@ -235,14 +238,22 @@ pub async fn parse_repos() -> Result<Vec<Repo>, Box<dyn Error + Send + Sync>> {
     Ok(result)
 }
 
-pub async fn queue_data(
-    mut broker_conn: MultiplexedConnection,
+pub async fn try_pull_batch(
+    octocrab: octocrab::Octocrab,
+    nats: Context,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let data = parse_repos().await?;
-    for repo in data {
+    let repos = parse_repos(octocrab).await?;
+    for repo in repos {
         let repo_json = serde_json::to_string(&repo)?;
-        broker_conn.lpush::<_, _, ()>("parsed", &repo_json).await?;
+        let ack = nats.publish("snippets.new.>", repo_json.into()).await?;
+        ack.await?;
     }
 
+    Ok(())
+}
+
+pub async fn nudge_boundary(
+    octocrab: octocrab::Octocrab,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     Ok(())
 }

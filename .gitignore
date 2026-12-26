@@ -1,3 +1,10 @@
+# Repeats some of the already existing ignore rules
+# for additional protection
 venv/
-*.token
+node_modules/
+tmp/
+target/
+build/
+__pycache__/
+dist/
 .env

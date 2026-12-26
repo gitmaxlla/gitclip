@@ -20,9 +20,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
   cargo build --release --locked && \
   cp /app/target/release/gitclip-gh-parser /app/gitclip-gh-parser
 
+RUN mkdir -p /data && chown 65532:65532 /data
+
 FROM gcr.io/distroless/static-debian12:nonroot AS prod
 WORKDIR /app
 
+COPY --from=builder --chown=65532:65532 /data /data
 COPY --from=builder /app/gitclip-gh-parser /app/gitclip-gh-parser
 
 CMD ["/app/gitclip-gh-parser"]

@@ -1,5 +1,5 @@
 services:
-  feed:
+  interactions:
     build:
       target: prod
     read_only: true

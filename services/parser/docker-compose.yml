@@ -4,10 +4,19 @@ services:
       context: .
     environment:
       - GITHUB_API_TOKEN=${GITHUB_API_TOKEN}
+      - REPOS_LIMIT=${PARSER_REPOS_LIMIT}
+      - FILES_LIMIT=${PARSER_FILES_LIMIT}
+      - PER_REPO_FILES_LIMIT=${PARSER_RER_REPO_FILES_LIMIT}
+      - SNIPPET_LEN_LINES=${PARSER_SNIPPET_LEN_LINES}
+      - FILE_SIZE_LIMIT=${PARSER_FILE_SIZE_LIMIT}
+      - REPO_POOL_BOUNDARY=${PARSER_REPO_POOL_BOUNDARY}
+    volumes:
+      - parser_data:/data
     labels:
       - "traefik.enable=false"
     depends_on:
       nats:
         condition: service_healthy
-      valkey:
-        condition: service_healthy
+
+volumes:
+  parser_data:

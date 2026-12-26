@@ -11,8 +11,8 @@ export interface ScrollAnimatorOptions {
 
 const defaults = {
   scrollOffsetExternalScale: 1.0,
-  scrollImpulseThreshold: 15.0,
-  scrollImpulseTimerMs: 300.0,
+  scrollImpulseThreshold: 7.0,
+  scrollImpulseTimerMs: 200.0,
   scrollPeekThreshold: 60.0,
   getItemsTotal: () => 0
 } satisfies ScrollAnimatorOptions;
@@ -25,9 +25,12 @@ export class ScrollAnimator {
   #prevScrollX = 0;
   #prevScrollY = 0;
 
-  #scrollOffsetY = $state(0);
-  #scrollOffsetX = $state(0);
+  #scrollOffsetY = 0;
+  #scrollOffsetX = 0;
   #scrollPeekThreshold: number;
+
+  #scrollOffsetYOutput = $state(0);
+  #scrollOffsetXOutput = $state(0);
 
   #curr = $state(1);
   #getItemsTotal: () => number;
@@ -67,11 +70,11 @@ export class ScrollAnimator {
   }
 
   get offsetY(): number {
-    return this.#scrollOffsetY;
+    return this.#scrollOffsetYOutput;
   }
 
   get offsetX(): number {
-    return this.#scrollOffsetX;
+    return this.#scrollOffsetXOutput;
   }
 
   get curr(): number {
@@ -113,6 +116,7 @@ export class ScrollAnimator {
     this.#overrideScrollDir = false;
   }
 
+  // Animation is uneven because I need to use Euler something something
   #step = (currentStepTime: DOMHighResTimeStamp) => {
     let dT = this.#getDelta(currentStepTime);
     this.#updateScrollTimer(dT);
@@ -124,7 +128,6 @@ export class ScrollAnimator {
         this.#proceedUnscroll(dT);
       }
     }
-
 
     if (!this.#scrollingX) {
       this.#scrollOffsetX += dT * -this.#scrollOffsetX * ((301 - this.#offsetXAbs) / 30000);
@@ -140,7 +143,10 @@ export class ScrollAnimator {
       this.#resetScroll();
     }
 
+    this.#scrollOffsetXOutput = this.#scrollOffsetX;
+    this.#scrollOffsetYOutput = this.#scrollOffsetY;
     this.#prevStepTime = currentStepTime;
+
     requestAnimationFrame(this.#step);
   };
 
@@ -151,11 +157,11 @@ export class ScrollAnimator {
   }
 
   get #offsetYAbs(): number {
-    return Math.abs(this.#scrollOffsetY);
+    return Math.abs(this.#scrollOffsetYOutput);
   }
 
   get #offsetXAbs(): number {
-    return Math.abs(this.#scrollOffsetX);
+    return Math.abs(this.#scrollOffsetXOutput);
   }
 
   get #total(): number {

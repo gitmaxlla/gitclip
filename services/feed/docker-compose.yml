@@ -2,6 +2,8 @@ services:
   feed:
     build:
       context: .
+    environment:
+      - JWT_SECRET=${JWT_REFRESH_SECRET}
     expose:
       - "61733"
     depends_on:

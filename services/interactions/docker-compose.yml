@@ -1,9 +1,15 @@
 services:
-  feed:
+  interactions:
     build:
       context: .
     expose:
       - "61746"
+    environment:
+      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}
+      - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
+      - ID_SECRET=${ID_SECRET}
+      - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET}
+      - JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET}
     depends_on:
       postgres:
         condition: service_healthy
@@ -13,12 +19,19 @@ services:
         condition: service_healthy
     labels:
       - "traefik.enable=true"
+
+      - "traefik.http.services.interactions.loadbalancer.server.port=61746"
+
       - "traefik.http.routers.interactions.rule=PathPrefix(`/interactions`)"
       - "traefik.http.routers.interactions.entrypoints=web"
+      - "traefik.http.routers.interactions.service=interactions"
+      - "traefik.http.routers.interactions.middlewares=interactions-ratelimit,interactions-strip"
 
-      - "traefik.http.routers.interactions.middlewares=interactions-strip"
+      - "traefik.http.routers.interactions-auth.rule=PathPrefix(`/auth`)"
+      - "traefik.http.routers.interactions-auth.entrypoints=web"
+      - "traefik.http.routers.interactions-auth.service=interactions"
+      - "traefik.http.routers.interactions-auth.middlewares=interactions-ratelimit"
+
       - "traefik.http.middlewares.interactions-strip.stripprefix.prefixes=/interactions"
-
-      - "traefik.http.routers.interactions.middlewares=feed-ratelimit"
       - "traefik.http.middlewares.interactions-ratelimit.ratelimit.average=10"
       - "traefik.http.middlewares.interactions-ratelimit.ratelimit.burst=5"

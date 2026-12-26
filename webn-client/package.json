@@ -14,9 +14,13 @@
   },
   "license": "MIT",
   "dependencies": {
+    "@tabler/icons-svelte": "^3.55.0",
     "@tauri-apps/api": "2.12.0",
     "@tauri-apps/cli": "^2.12.0",
-    "@tauri-apps/plugin-opener": "2.6.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@tauri-apps/plugin-store": "^2.5.1",
+    "bits-ui": "^2.23.0",
+    "ky": "^2.2.0",
     "loglevel": "^1.9.2",
     "shiki": "^4.4.3"
   },
